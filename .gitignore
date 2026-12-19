@@ -18,3 +18,7 @@ __pycache__/
 
 # editor
 .vscode/
+cache/
+candidates.csv
+.env
+*.pdf
