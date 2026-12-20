@@ -1,5 +1,6 @@
 import argparse
 import os
+import re
 
 import chromadb
 import fitz  # PyMuPDF
@@ -16,17 +17,32 @@ VISION_PROMPT = (
 )
 
 
+MIN_CHUNK_CHARS = 250
+SECTION_START = re.compile(
+    r"^(\d[\d.]* )?(worked example|example|case study|definition|theorem|exercises?|problems|"
+    r"(review|discussion|practice|self-check|critical thinking|conceptual|short answer)? ?questions|"
+    r"check your understanding|key (terms|concepts|takeaways|equations)|glossary|(chapter |section )?summary|"
+    r"(chapter|section) review|references|bibliography|endnotes|works cited|further reading|"
+    r"suggested (reading|resource)s?|learning (objectives|outcomes)|link to learning)\b[^.?!]{0,70}$",
+    re.IGNORECASE,
+)
+NUMBERED_LINE = re.compile(r"^\(?\d{1,3}[.)](\s|$)")
+
+
 def chunk_text(text, max_chars=900):
-    chunks, cur = [], ""
+    chunks, cur, numbered = [], "", False
     for line in text.split("\n"):
         line = line.strip()
         if not line:
             continue
-        if len(cur) + len(line) + 1 > max_chars and cur:
+        starts_list = bool(NUMBERED_LINE.match(line)) and not numbered
+        new_part = len(cur) >= MIN_CHUNK_CHARS and (starts_list or SECTION_START.match(line))
+        if cur and (new_part or len(cur) + len(line) + 1 > max_chars):
             chunks.append(cur)
-            cur = line
+            cur, numbered = line, False
         else:
             cur = f"{cur} {line}".strip()
+        numbered = numbered or bool(NUMBERED_LINE.match(line))
     if cur:
         chunks.append(cur)
     return chunks

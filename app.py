@@ -14,9 +14,10 @@ from dotenv import load_dotenv
 BACKEND = Path(__file__).resolve().parent / "backend" / "horror-ai"
 
 sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(BACKEND.parent / "study-classifier"))
 load_dotenv(BACKEND / ".env")
 
-from predict import analyze_text
+from study_classifier import classify
 from summarizer import summarize_book
 
 # reuse the helpers from ingest.py (keep ingest.py in the same folder)
@@ -102,13 +103,18 @@ def format_quiz(text):
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)) + text[cut:]
 
 
+def teaching_chunks(items):
+    useful = [i for i in items if not i[0].get("skip")]
+    return [i for i in useful if i[0].get("study_types") != "question"] or useful or items
+
+
 def get_pages(book, start, end):
     res = col.get(
         where={"$and": [{"book": book}, {"page": {"$gte": start}}, {"page": {"$lte": end}}]},
         include=["documents", "metadatas"],
     )
     items = sorted(zip(res["metadatas"], res["documents"]), key=lambda x: x[0]["page"])
-    text = "\n\n".join(f"[{m['book']}, p.{m['page']}] {d}" for m, d in items)
+    text = "\n\n".join(f"[{m['book']}, p.{m['page']}] {d}" for m, d in teaching_chunks(items))
     truncated = len(text) > MAX_CONTEXT_CHARS
     return text[:MAX_CONTEXT_CHARS], truncated
 
@@ -126,7 +132,7 @@ def ingest_pdf(data, book, start, end, use_vision, bar):
             ids.append(f"{book}-p{p}-t{i}")
             docs.append(c)
 
-            analysis = analyze_text(c)
+            analysis = classify(c)
 
             metas.append({
                 "book": book,
@@ -148,6 +154,11 @@ def ingest_pdf(data, book, start, end, use_vision, bar):
 
         bar.progress((n + 1) / total)
 
+    if docs:
+        col.delete(where={"$and": [
+            {"book": book}, {"kind": "text"}, {"page": {"$gte": start}}, {"page": {"$lte": end}},
+        ]})
+
     for i in range(0, len(docs), 100):
         col.upsert(
             ids=ids[i:i + 100],
@@ -165,9 +176,7 @@ def show_sources(sources):
             st.markdown(f"**{book_}, p.{page_}** ({kind_})")
             st.caption(snippet)
 
-            st.write("Content type:", metadata.get("content_type", "Unknown"))
-            st.write("Importance:", metadata.get("importance", "Unknown"))
-            st.write("Horror type:", metadata.get("horror_type", "Unknown"))
+            st.write("Study type:", metadata.get("study_types", "Unknown").replace("_", " "))
 
 st.set_page_config(page_title="Lectra", layout="wide")
 st.title("Lectra")
@@ -241,9 +250,9 @@ with tab_ask:
 
         # search with the previous question too, so short follow-ups ("why?") still find the right pages
         prev = [m["content"] for m in chat if m["role"] == "user"][-1:]
-        kw = {"query_texts": [" ".join(prev + [q])], "n_results": 10}
+        kw = {"query_texts": [" ".join(prev + [q])], "n_results": 10, "where": {"skip": {"$ne": True}}}
         if scope != "All books":
-            kw["where"] = {"book": scope}
+            kw["where"] = {"$and": [{"book": scope}, kw["where"]]}
         res = col.query(**kw)
         docs, metas = res["documents"][0], res["metadatas"][0]
         context = "\n\n".join(f"[{m['book']}, p.{m['page']}] {d}" for d, m in zip(docs, metas))
@@ -307,7 +316,7 @@ with tab_sum:
                 "chunk_id": i + 1,
                 "text": f"[{m['book']}, p.{m['page']}] {d}"
             }
-            for i, (m, d) in enumerate(items)
+            for i, (m, d) in enumerate(teaching_chunks(items))
         ]
 
         if not chunks:
